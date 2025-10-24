@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>EuroproTodolist - Daily To-Do Dashboard</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<style>
+  body { font-family:Poppins,sans-serif; background:linear-gradient(135deg,#e8f0ff,#fdfdfd); margin:40px; transition:background 0.3s, color 0.3s;}
+  h1 { text-align:center;margin-bottom:30px; }
+  form,.filters,.export { display:flex;gap:10px;flex-wrap:wrap;justify-content:center;margin-bottom:20px; }
+  input,select,textarea,button { padding:8px 10px;border-radius:6px;border:1px solid #ccc;font-size:14px; }
+  button { background:#007bff;color:#fff;border:none;cursor:pointer;transition:.2s; }
+  button:hover { background:#0056b3; transform:scale(1.03); }
+  table { width:100%;border-collapse:collapse;background:#fff;border-radius:10px; box-shadow:0 2px 8px rgba(0,0,0,0.1); }
+  th,td { padding:10px;border-bottom:1px solid #ddd;text-align:left; }
+  th { background:#007bff;color:white; }
+  tr:hover { background:#f4f8ff; }
+  .action-btn { margin:0 4px;padding:5px 8px;font-size:12px; }
+  .edit { background:#f7b731; }
+  .delete { background:#ff4757; }
+  .complete { background:#2ed573; }
+  .export { justify-content:flex-end; }
+  .darkmode { background: #1a2233; color: #e8f0ff; }
+  .darkmode th { background: #2c4063; color: #e8f0ff; }
+  .darkmode table { background: #222b3a; }
+  .darkmode tr:hover { background: #2c4063; }
+  .toggle-dark { position: fixed; top: 10px; right: 10px; background: #333; color: #fff; border-radius: 20px; font-size: 13px; padding: 7px 18px; }
+  .progress-container { width:100%; max-width:500px; margin:0 auto 22px auto; }
+  .progress-bar { height:18px; background:#007bff; border-radius:9px; width:0%; transition:width 0.4s; }
+  .progress-label { text-align:right; font-size:13px; color:#333; margin-bottom:3px;}
+  @media (max-width: 700px) {
+    body { margin: 10px; }
+    table, th, td { font-size:12px; }
+    form, .filters, .export { flex-direction:column; gap:5px; align-items:stretch;}
+    .toggle-dark { top: 8px; right: 8px; padding: 5px 10px; }
+  }
+</style>
+</head>
+<body>
+
+<button class="toggle-dark" onclick="toggleDarkMode()">🌙 Dark Mode</button>
+<h1>EuroproTodolist - Daily To-Do Dashboard</h1>
+
+<div class="progress-container">
+  <div class="progress-label" id="progressLabel"></div>
+  <div style="background:#eee; border-radius:9px;">
+    <div id="progressBar" class="progress-bar"></div>
+  </div>
+</div>
+
+<form id="taskForm" autocomplete="off">
+  <input type="text" id="task" placeholder="Task" required />
+  <input type="date" id="dueDate" required />
+  <select id="priority">
+    <option>High</option><option selected>Medium</option><option>Low</option>
+  </select>
+  <select id="status">
+    <option selected>Pending</option><option>In Progress</option><option>Completed</option>
+  </select>
+  <input type="time" id="reminderTime" required />
+  <textarea id="remarks" placeholder="Remarks"></textarea>
+  <button type="submit">Add Task</button>
+</form>
+
+<div class="filters">
+  <select id="filterPriority">
+    <option value="">Filter by Priority</option><option>High</option><option>Medium</option><option>Low</option>
+  </select>
+  <select id="filterStatus">
+    <option value="">Filter by Status</option><option>Pending</option><option>In Progress</option><option>Completed</option>
+  </select>
+  <input type="date" id="filterDueDate" placeholder="Due Date" />
+  <button onclick="clearFilters()">Clear Filters</button>
+  <button onclick="clearAllTasks()" style="background:#ff4757;">Clear All</button>
+</div>
+
+<table id="taskTable">
+  <thead>
+    <tr>
+      <th>Date</th><th>Time</th><th>Task</th><th>Due Date</th><th>Priority</th><th>Status</th><th>Reminder</th><th>Remarks</th><th>Actions</th>
+    </tr>
+  </thead>
+  <tbody></tbody>
+</table>
+
+<div class="export">
+  <button onclick="exportCSV()">Export CSV</button>
+  <button onclick="exportPDF()">Export PDF</button>
+</div>
+
+<script>
+const form=document.getElementById('taskForm');
+const tableBody=document.querySelector('#taskTable tbody');
+let todoList=JSON.parse(localStorage.getItem('todoList_v2'))||[];
+let editIndex=null;
+
+// Dark mode state
+if(localStorage.getItem('darkmode')==='1') document.body.classList.add('darkmode');
+
+// Notification permission
+if ("Notification" in window && Notification.permission!=="granted") {
+  Notification.requestPermission();
+}
+
+const priorityWeight = {High:1, Medium:2, Low:3};
+
+form.addEventListener('submit', e=>{
+  e.preventDefault();
+  const taskData={
+    date:new Date().toLocaleDateString(),
+    time:new Date().toLocaleTimeString(),
+    task:document.getElementById('task').value.trim(),
+    dueDate:document.getElementById('dueDate').value,
+    priority:document.getElementById('priority').value,
+    status:document.getElementById('status').value,
+    reminderTime:document.getElementById('reminderTime').value,
+    remarks:document.getElementById('remarks').value.trim()
+  };
+  if(editIndex!==null){
+    todoList[editIndex]=taskData;
+    editIndex=null;
+    form.querySelector('button').textContent="Add Task";
+  } else {
+    todoList.push(taskData);
+  }
+  localStorage.setItem('todoList_v2',JSON.stringify(todoList));
+  form.reset(); renderTable();
+});
+
+function renderTable(){
+  const pF=document.getElementById('filterPriority').value;
+  const sF=document.getElementById('filterStatus').value;
+  const dF=document.getElementById('filterDueDate').value;
+  // Sort by priority weight, then due date ascending
+  todoList.sort((a,b)=>{
+    let cmp = priorityWeight[a.priority]-priorityWeight[b.priority];
+    if(cmp!==0) return cmp;
+    return (a.dueDate||'9999-99-99').localeCompare(b.dueDate||'9999-99-99');
+  });
+  tableBody.innerHTML='';
+  let filtered=todoList.filter(t=>
+    (!pF||t.priority===pF)
+    &&(!sF||t.status===sF)
+    &&(!dF||t.dueDate===dF)
+  );
+  filtered.forEach((t,i)=>{
+    const row=document.createElement('tr');
+    row.innerHTML=`
+      <td>${t.date}</td>
+      <td>${t.time}</td>
+      <td>${t.task}</td>
+      <td>${t.dueDate||''}</td>
+      <td>${t.priority}</td>
+      <td>${t.status}</td>
+      <td>${t.reminderTime}</td>
+      <td>${t.remarks}</td>
+      <td>
+        <button class="action-btn complete" onclick="quickComplete(${i})" title="Mark as Completed">✓</button>
+        <button class="action-btn edit" onclick="editTask(${i})">Edit</button>
+        <button class="action-btn delete" onclick="deleteTask(${i})">Delete</button>
+      </td>`;
+    tableBody.appendChild(row);
+  });
+  updateProgress(filtered.length ? filtered : todoList);
+}
+
+function deleteTask(i){
+  if(confirm('Delete this task?')){
+    todoList.splice(i,1);
+    localStorage.setItem('todoList_v2',JSON.stringify(todoList));
+    renderTable();
+  }
+}
+
+function editTask(i){
+  const t=todoList[i];
+  document.getElementById('task').value=t.task;
+  document.getElementById('dueDate').value=t.dueDate;
+  document.getElementById('priority').value=t.priority;
+  document.getElementById('status').value=t.status;
+  document.getElementById('reminderTime').value=t.reminderTime;
+  document.getElementById('remarks').value=t.remarks;
+  editIndex=i;
+  form.querySelector('button').textContent="Update Task";
+  window.scrollTo({top:0,behavior:'smooth'});
+}
+function quickComplete(i){
+  todoList[i].status="Completed";
+  localStorage.setItem('todoList_v2',JSON.stringify(todoList));
+  renderTable();
+}
+function clearFilters(){
+  document.getElementById('filterPriority').value='';
+  document.getElementById('filterStatus').value='';
+  document.getElementById('filterDueDate').value='';
+  renderTable();
+}
+function clearAllTasks(){
+  if(confirm('Delete ALL tasks?')){
+    todoList=[];
+    localStorage.setItem('todoList_v2',JSON.stringify(todoList));
+    renderTable();
+  }
+}
+function toggleDarkMode(){
+  document.body.classList.toggle('darkmode');
+  localStorage.setItem('darkmode',document.body.classList.contains('darkmode')?'1':'0');
+}
+function updateProgress(list){
+  let total=list.length?list.length:todoList.length;
+  let completed=(list||todoList).filter(t=>t.status==="Completed").length;
+  let percent=total?Math.round(100*completed/total):0;
+  document.getElementById('progressBar').style.width=percent+"%";
+  document.getElementById('progressLabel').textContent=
+    `Progress: ${completed}/${total} tasks completed`;
+}
+document.getElementById('filterPriority').addEventListener('change',renderTable);
+document.getElementById('filterStatus').addEventListener('change',renderTable);
+document.getElementById('filterDueDate').addEventListener('change',renderTable);
+
+function exportCSV(){
+  const headers=["Date","Time","Task","Due Date","Priority","Status","Reminder","Remarks"];
+  const rows=todoList.map(t=>[t.date,t.time,t.task,t.dueDate,t.priority,t.status,t.reminderTime,t.remarks]);
+  const csv=headers.join(",")+"\n"+rows.map(r=>r.map(cell=>`"${String(cell).replace(/"/g,'""')}"`).join(",")).join("\n");
+  const blob=new Blob([csv],{type:'text/csv'});
+  const link=document.createElement('a');
+  link.href=URL.createObjectURL(blob);
+  link.download=`TodoList_${new Date().toLocaleDateString()}.csv`;
+  link.click();
+}
+
+async function exportPDF(){
+  const { jsPDF } = window.jspdf;
+  const doc=new jsPDF({orientation:'landscape'});
+  doc.setFontSize(14); doc.text("EuroproTodolist - Daily To-Do List",14,15);
+  const headers=["Date","Time","Task","Due Date","Priority","Status","Reminder","Remarks"];
+  let y=25; doc.setFontSize(10);
+  headers.forEach((h,i)=>doc.text(h,14+i*38,y));
+  y+=7;
+  todoList.forEach(t=>{
+    const row=[t.date,t.time,t.task,t.dueDate,t.priority,t.status,t.reminderTime,t.remarks];
+    row.forEach((cell,i)=>doc.text(String(cell),14+i*38,y));
+    y+=7; if(y>190){doc.addPage();y=20;}
+  });
+  doc.save(`EuroproTodolist_${new Date().toLocaleDateString()}.pdf`);
+}
+
+// Reminder checker every minute
+setInterval(()=>{
+  const now=new Date();
+  const hh=String(now.getHours()).padStart(2,'0');
+  const mm=String(now.getMinutes()).padStart(2,'0');
+  todoList.forEach(t=>{
+    if(t.reminderTime===`${hh}:${mm}` && t.status!=="Completed"){
+      if(Notification.permission==="granted"){
+        new Notification(`Reminder: ${t.task} [${t.priority}]`);
+      }
+    }
+  });
+},60000);
+
+renderTable();
+</script>
+</body>
+</html>
